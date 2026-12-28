@@ -1,364 +1,231 @@
 <script setup lang="ts">
-import { ref, onMounted } from "vue";
-import DraggableTimePeriod from "./components/DraggableTimePeriod.vue";
+import { computed, onUnmounted, ref } from "vue";
+import BuildRoutineView from "./components/BuildRoutineView.vue";
+import RunView from "./components/RunView.vue";
+import SettingsDrawer from "./components/SettingsDrawer.vue";
+import { useWorkoutStore } from "./composables/useWorkoutStore";
+import { useWorkoutTimer } from "./composables/useWorkoutTimer";
+import type { AudioPreferences, ExerciseItem, ScreenMode } from "./types/workout";
+import { formatDuration, totalRoutineDuration } from "./utils/time";
 
-interface TimePeriod {
-  id: number;
-  timer: number;
-  description: string;
-  isStart: boolean;
-  isPaused: boolean;
-  isSkipSound: boolean;
-  remainingTime?: number;
+const store = useWorkoutStore();
+
+const screen = ref<ScreenMode>("run");
+const buildMode = ref<"new" | "edit">("new");
+const settingsOpen = ref(false);
+
+const toastMessage = ref("");
+let toastTimer: number | null = null;
+
+function notify(message: string): void {
+  toastMessage.value = message;
+  if (toastTimer !== null) window.clearTimeout(toastTimer);
+  toastTimer = window.setTimeout(() => {
+    toastMessage.value = "";
+  }, 3000);
 }
 
-let appDataCounter = 0;
-const timePeriods = ref<TimePeriod[]>([]);
-const timeInput = ref("");
-const descriptionInput = ref("");
-const isPlaying = ref(false);
-const currentTaskIndex = ref(0);
-
-// Pre-load sounds
-const sounds = {
-  start: null as HTMLAudioElement | null,
-  change: null as HTMLAudioElement | null,
-  finish: null as HTMLAudioElement | null
-};
-
-// Initialize sounds on component mount
-onMounted(() => {
-  try {
-    sounds.start = new Audio('/sounds/start-fire.mp3');
-    sounds.change = new Audio('/sounds/change.m4a');
-    sounds.finish = new Audio('/sounds/finish-celebration.wav');
-    
-    // Pre-load sounds
-    sounds.start.load();
-    sounds.change.load();
-    sounds.finish.load();
-  } catch (error) {
-    console.error('Error loading sounds:', error);
-  }
+onUnmounted(() => {
+  if (toastTimer !== null) window.clearTimeout(toastTimer);
 });
 
-async function playSound(soundType: 'start' | 'change' | 'finish') {
-  try {
-    const audio = sounds[soundType];
-    if (audio) {
-      audio.currentTime = 0;
-      await audio.play();
-    }
-  } catch (error) {
-    console.error('Error playing sound:', error);
+const timer = useWorkoutTimer(store.activeRoutine, store.audioPrefs, notify);
+
+const headerSubtitle = computed(() => {
+  const r = store.activeRoutine.value;
+  if (screen.value === "build") {
+    return buildMode.value === "new" ? "Creating new routine" : `Editing ${r?.name ?? "routine"}`;
   }
+  if (!r) return "No routine selected";
+  return `${r.name} · ${r.exercises.length} ${r.exercises.length === 1 ? "block" : "blocks"} · ${formatDuration(
+    totalRoutineDuration(r.exercises, r.rounds)
+  )}`;
+});
+
+function openCreateRoutine(): void {
+  timer.stopWorkout();
+  settingsOpen.value = false;
+  buildMode.value = "new";
+  screen.value = "build";
 }
 
-function addTimePeriod() {
-  const seconds = parseInt(timeInput.value);
-  if (isNaN(seconds) || seconds <= 0 || descriptionInput.value.trim() === "") {
-    alert("Please enter valid seconds and description");
+function openEditRoutine(): void {
+  if (!store.activeRoutine.value) {
+    openCreateRoutine();
     return;
   }
-  
-  timePeriods.value.push({
-    id: appDataCounter++,
-    timer: seconds,
-    description: descriptionInput.value,
-    isStart: false,
-    isPaused: false,
-    isSkipSound: false,
-    remainingTime: seconds
-  });
-  
-  timeInput.value = "";
-  descriptionInput.value = "";
+  timer.stopWorkout();
+  settingsOpen.value = false;
+  buildMode.value = "edit";
+  screen.value = "build";
 }
 
-function startAll() {
-  if (timePeriods.value.length === 0) return;
-  
-  // Play start sound immediately
-  playSound("start");
-  
-  isPlaying.value = true;
-  currentTaskIndex.value = 0;
-  
-  // Reset ALL tasks to initial state with full time
-  // This ensures completed tasks start from beginning again
-  timePeriods.value = timePeriods.value.map(task => ({
-    ...task,
-    isStart: false,           // Will set first task to start below
-    isPaused: false,
-    remainingTime: task.timer, // Reset to full original time
-    isSkipSound: false
-  }));
-  
-  // Mark last task to skip completion sound
-  const lastTask = timePeriods.value[timePeriods.value.length - 1];
-  if (lastTask) {
-    lastTask.isSkipSound = true;
-  }
-  
-  // Start first task immediately
-  // This will trigger the timer in TimePeriod component
-  const firstTask = timePeriods.value[0];
-  if (firstTask) {
-    firstTask.isStart = true;
-  }
-  
-  console.log('Started tasks:', timePeriods.value); // Debug log
+function handleSelectRoutine(id: string): void {
+  timer.stopWorkout();
+  store.selectRoutine(id);
+  settingsOpen.value = false;
+  screen.value = "run";
+  const selected = store.activeRoutine.value;
+  if (selected) notify(`Loaded "${selected.name}"`);
 }
 
-function pauseAll() {
-  if (!isPlaying.value) return;
-  
-  isPlaying.value = false;
-  timePeriods.value = timePeriods.value.map(task => {
-    if (task.isStart) {
-      task.isPaused = true;
-      task.isStart = false;
-    }
-    return task;
-  });
+function handleSaveRoutine(payload: { name: string; rounds: number; exercises: ExerciseItem[] }): void {
+  if (buildMode.value === "new") {
+    store.createRoutine(payload.name, payload.rounds, payload.exercises);
+    notify(`Saved "${payload.name}"`);
+  } else if (store.activeRoutine.value) {
+    store.updateRoutine(store.activeRoutine.value.id, payload.name, payload.rounds, payload.exercises);
+    notify(`Updated "${payload.name}"`);
+  }
+  screen.value = "run";
 }
 
-function continueAll() {
-  if (timePeriods.value.length === 0 || isPlaying.value) return;
-  
-  isPlaying.value = true;
-  
-  // Find the current task (paused or next to start)
-  const currentTask = timePeriods.value.find(task => 
-    task.isPaused || (!task.isStart && task.remainingTime && task.remainingTime > 0 && task.remainingTime < task.timer)
-  );
-  
-  if (currentTask) {
-    currentTask.isPaused = false;
-    currentTask.isStart = true;
-  } else {
-    // Start from beginning if no task is in progress
-    startAll();
-  }
+function handleDeleteRoutine(routineId: string): void {
+  store.deleteRoutine(routineId);
+  screen.value = "run";
+  notify("Routine deleted");
 }
 
-function stopAll() {
-  if (timePeriods.value.length > 0) {
-    playSound("finish");
-  }
-  
-  isPlaying.value = false;
-  currentTaskIndex.value = 0;
-  
-  // Reset all tasks to full time but not started
-  timePeriods.value = timePeriods.value.map(task => ({
-    ...task,
-    isStart: false,
-    isPaused: false,
-    remainingTime: task.timer,
-    isSkipSound: false
-  }));
-}
-
-function handleTaskFinish(finishedTaskId: number) {
-  const finishedIndex = timePeriods.value.findIndex(t => t.id === finishedTaskId);
-  
-  console.log('Task finished:', finishedTaskId, 'at index:', finishedIndex); // Debug log
-  
-  // Mark current task as completed (remainingTime already 0 from TimePeriod)
-  const finishedTask = timePeriods.value[finishedIndex];
-  if (finishedTask) {
-    finishedTask.isStart = false;
-    finishedTask.remainingTime = 0;
-  }
-  
-  // Play completion sound if not the last task
-  if (finishedIndex !== timePeriods.value.length - 1) {
-    playSound("change");
-  }
-  
-  // Start next task if available
-  const nextIndex = finishedIndex + 1;
-  if (nextIndex < timePeriods.value.length) {
-    // Small delay before starting next task for better UX
-    setTimeout(() => {
-      const nextTask = timePeriods.value[nextIndex];
-      if (nextTask) {
-        nextTask.isStart = true;
-        nextTask.isPaused = false;
-        currentTaskIndex.value = nextIndex;
-        console.log('Starting next task:', nextTask); // Debug log
-      }
-    }, 100);
-  } else {
-    // All tasks completed
-    console.log('All tasks completed'); // Debug log
-    playSound("finish");
-    isPlaying.value = false;
-    currentTaskIndex.value = 0;
-    
-    // All tasks are now completed (remainingTime already 0)
-    // They will be reset when user clicks Start again
-  }
-}
-
-function deleteTask(taskId: number) {
-  const taskIndex = timePeriods.value.findIndex(t => t.id === taskId);
-  
-  // If we're deleting a task that's currently playing or upcoming
-  if (isPlaying.value && taskIndex <= currentTaskIndex.value) {
-    stopAll();
-  }
-  
-  timePeriods.value = timePeriods.value.filter(t => t.id !== taskId);
-  
-  // Reset counter if no tasks left
-  if (timePeriods.value.length === 0) {
-    appDataCounter = 0;
-  }
-}
-
-// function saveList() {
-//   const dataToSave = timePeriods.value.map(({ id, timer, description }) => ({ 
-//     id, 
-//     timer, 
-//     description 
-//   }));
-//   localStorage.setItem('timerList', JSON.stringify(dataToSave));
-//   alert('List saved to browser storage!');
-// }
-
-function resetList() {
-  if (confirm('Are you sure you want to reset all tasks?')) {
-    stopAll();
-    timePeriods.value = [];
-    appDataCounter = 0;
-    localStorage.removeItem('timerList');
-  }
+function handleUpdatePrefs(patch: Partial<AudioPreferences>): void {
+  store.audioPrefs.value = {
+    ...store.audioPrefs.value,
+    ...patch,
+  };
 }
 </script>
 
 <template>
-  <div class="min-h-screen bg-gradient-to-br from-gray-100 to-gray-200 p-6">
-    <div class="max-w-4xl mx-auto">
-      <!-- Header -->
-      <div class="bg-white rounded-xl shadow-xl p-6 mb-6">
-        <h1 class="text-4xl font-bold text-center text-gray-800 mb-2">My E-Timer App</h1>
-        <p class="text-center text-gray-600">Manage your tasks with ease</p>
-      </div>
-      
-      <!-- Input Form -->
-      <div class="bg-white rounded-xl shadow-xl p-6 mb-6">
-        <div class="flex flex-wrap gap-3">
-          <input
-            type="number"
-            placeholder="Time in seconds"
-            class="flex-1 min-w-[200px] border-2 border-gray-200 rounded-lg px-4 py-3 focus:border-blue-400 focus:outline-none transition"
-            v-model="timeInput"
-            min="1"
-            @keyup.enter="addTimePeriod"
-          />
-          <input
-            type="text"
-            placeholder="Task description..."
-            class="flex-1 min-w-[200px] border-2 border-gray-200 rounded-lg px-4 py-3 focus:border-blue-400 focus:outline-none transition"
-            v-model="descriptionInput"
-            @keyup.enter="addTimePeriod"
-          />
-          <button
-            class="px-6 py-3 bg-blue-500 hover:bg-blue-600 text-white rounded-lg font-semibold transition flex items-center gap-2 shadow-md hover:shadow-lg"
-            @click="addTimePeriod"
-          >
-            <span class="text-xl">+</span> Add Task
-          </button>
+  <div class="min-h-screen bg-[#f4f6fc] text-slate-900">
+    <div class="max-w-2xl mx-auto px-4 sm:px-6 py-5 sm:py-7 space-y-5">
+      <!-- Minimal Header -->
+      <header class="flex items-center justify-between gap-3">
+        <div class="flex items-center gap-3 min-w-0">
+          <div class="w-10 h-10 rounded-xl bg-[#4f63f5] text-white flex items-center justify-center shadow-sm shrink-0">
+            <svg
+              width="21"
+              height="21"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2.2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <circle cx="12" cy="13" r="8"></circle>
+              <path d="M12 9v4l2.5 2"></path>
+              <path d="M9 2h6"></path>
+              <path d="M12 2v3"></path>
+            </svg>
+          </div>
+          <div class="min-w-0">
+            <h1 class="text-xl font-bold tracking-tight text-slate-900 truncate">E-Timer</h1>
+            <p class="text-xs text-slate-500 truncate">{{ headerSubtitle }}</p>
+          </div>
         </div>
-        
-        <div class="mt-2 text-sm text-gray-500">
-          Press Enter to quickly add task
-        </div>
-      </div>
 
-      <!-- Task List -->
-      <div class="bg-white rounded-xl shadow-xl p-6 mb-6">
-        <div class="flex justify-between items-center mb-4">
-          <h2 class="text-xl font-semibold text-gray-700">Tasks</h2>
-          <div class="flex gap-2">
-            <span class="bg-blue-100 text-blue-800 px-3 py-1 rounded-full text-sm font-medium">
-              {{ timePeriods.length }} {{ timePeriods.length === 1 ? 'task' : 'tasks' }}
-            </span>
-            <span v-if="isPlaying" class="bg-green-100 text-green-800 px-3 py-1 rounded-full text-sm font-medium">
-              Task {{ currentTaskIndex + 1 }} of {{ timePeriods.length }}
-            </span>
-          </div>
-        </div>
-        <DraggableTimePeriod
-          v-model="timePeriods"
-          @task-finish="handleTaskFinish"
-          @delete-task="deleteTask"
-        />
-      </div>
+        <div class="flex items-center gap-2 shrink-0">
+          <button
+            v-if="screen === 'run' && store.activeRoutine.value"
+            type="button"
+            class="text-xs font-semibold px-3.5 py-2 rounded-xl bg-white hover:border-[#4f63f5] border border-slate-200 text-slate-800 shadow-xs transition cursor-pointer"
+            @click="openEditRoutine"
+          >
+            Edit
+          </button>
 
-      <!-- Control Buttons -->
-      <div class="bg-white rounded-xl shadow-xl p-6">
-        <div class="grid grid-cols-2 md:grid-cols-4 gap-3">
           <button
-            class="col-span-1 px-4 py-3 bg-green-500 hover:bg-green-600 text-white rounded-lg font-semibold transition shadow-md hover:shadow-lg disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:bg-green-500"
-            @click="startAll"
-            :disabled="timePeriods.length === 0 || isPlaying"
+            type="button"
+            aria-label="Open settings and saved routines"
+            title="Routines & Settings"
+            class="w-10 h-10 rounded-xl bg-white hover:border-[#4f63f5] border border-slate-200 text-slate-700 flex items-center justify-center shadow-xs transition cursor-pointer"
+            @click="settingsOpen = true"
           >
-            ▶ Start
-          </button>
-          <button
-            class="col-span-1 px-4 py-3 bg-yellow-500 hover:bg-yellow-600 text-white rounded-lg font-semibold transition shadow-md hover:shadow-lg disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:bg-yellow-500"
-            @click="pauseAll"
-            :disabled="!isPlaying"
-          >
-            ⏸ Pause
-          </button>
-          <button
-            class="col-span-1 px-4 py-3 bg-blue-500 hover:bg-blue-600 text-white rounded-lg font-semibold transition shadow-md hover:shadow-lg disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:bg-blue-500"
-            @click="continueAll"
-            :disabled="isPlaying || timePeriods.length === 0"
-          >
-            ▶ Continue
-          </button>
-          <button
-            class="col-span-1 px-4 py-3 bg-red-500 hover:bg-red-600 text-white rounded-lg font-semibold transition shadow-md hover:shadow-lg"
-            @click="stopAll"
-          >
-            ⏹ Stop
-          </button>
-          <button
-            class="col-span-2 md:col-span-4 px-4 py-3 bg-red-700 hover:bg-red-800 text-white rounded-lg font-semibold transition shadow-md hover:shadow-lg"
-            @click="resetList"
-          >
-            ↺ Reset All Tasks
+            <svg
+              width="19"
+              height="19"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <circle cx="12" cy="12" r="3"></circle>
+              <path
+                d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"
+              ></path>
+            </svg>
           </button>
         </div>
-        
-        <!-- Status indicator -->
-        <div v-if="timePeriods.length > 0" class="mt-4 text-center">
-          <div class="text-sm font-medium" :class="{
-            'text-green-600': isPlaying,
-            'text-gray-600': !isPlaying && timePeriods.every(t => t.remainingTime === 0),
-            'text-gray-400': !isPlaying && !timePeriods.every(t => t.remainingTime === 0)
-          }">
-            <span v-if="isPlaying">● Timer running - Task {{ currentTaskIndex + 1 }} of {{ timePeriods.length }}</span>
-            <span v-else-if="timePeriods.every(t => t.remainingTime === 0)" class="text-gray-600">● All tasks completed - Click Start to begin again</span>
-            <span v-else class="text-gray-400">● Timer stopped</span>
-          </div>
-          
-          <!-- Progress bar for overall completion -->
-          <div v-if="timePeriods.length > 0" class="mt-2 w-full bg-gray-200 rounded-full h-2">
-            <div 
-              class="bg-blue-600 h-2 rounded-full transition-all duration-300"
-              :style="{ 
-                width: `${(timePeriods.filter(t => t.remainingTime === 0).length / timePeriods.length) * 100}%` 
-              }"
-            ></div>
-          </div>
-        </div>
-      </div>
+      </header>
+
+      <!-- Active Screen -->
+      <RunView
+        v-if="screen === 'run'"
+        :routine="store.activeRoutine.value"
+        :phase="timer.phase.value"
+        :paused-phase="timer.pausedPhase.value"
+        :current-round="timer.currentRound.value"
+        :active-index="timer.activeIndex.value"
+        :active-exercise="timer.activeExercise.value"
+        :active-remaining-sec="timer.activeRemainingSec.value"
+        :active-fraction="timer.activeFraction.value"
+        :total-workout-sec="timer.totalWorkoutSec.value"
+        :remaining-workout-sec="timer.remainingWorkoutSec.value"
+        :next-preview="timer.nextPreview.value"
+        :total-blocks="timer.totalBlocks.value"
+        :completed-blocks="timer.completedBlocks.value"
+        @start="timer.startWorkout"
+        @pause="timer.pauseWorkout"
+        @continue="timer.continueWorkout"
+        @stop="timer.stopWorkout"
+        @skip="timer.skipExercise"
+        @add-seconds="timer.addExtraSeconds"
+        @edit="openEditRoutine"
+        @create-new="openCreateRoutine"
+      />
+
+      <BuildRoutineView
+        v-else
+        :mode="buildMode"
+        :initial-routine="buildMode === 'edit' ? store.activeRoutine.value : null"
+        @save="handleSaveRoutine"
+        @delete="handleDeleteRoutine"
+        @cancel="screen = 'run'"
+        @notify="notify"
+      />
     </div>
+
+    <!-- Settings / Saved Routines Drawer -->
+    <SettingsDrawer
+      :open="settingsOpen"
+      :routines="store.routines.value"
+      :active-routine-id="store.activeRoutineId.value"
+      :audio-prefs="store.audioPrefs.value"
+      @close="settingsOpen = false"
+      @select-routine="handleSelectRoutine"
+      @create-routine="openCreateRoutine"
+      @update-prefs="handleUpdatePrefs"
+      @test-sound="timer.testSound"
+    />
+
+    <!-- Non-blocking Toast -->
+    <Transition
+      enter-active-class="transition duration-200 ease-out"
+      enter-from-class="opacity-0 translate-y-2"
+      enter-to-class="opacity-100 translate-y-0"
+      leave-active-class="transition duration-150 ease-in"
+      leave-from-class="opacity-100 translate-y-0"
+      leave-to-class="opacity-0 translate-y-2"
+    >
+      <div
+        v-if="toastMessage"
+        class="fixed bottom-5 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-2xl bg-slate-900 text-white text-xs font-semibold shadow-lg"
+      >
+        {{ toastMessage }}
+      </div>
+    </Transition>
   </div>
 </template>

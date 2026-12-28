@@ -116,3 +116,21 @@ Adjust `TICK_INTERVAL` in `TimePeriod.vue` (default: 1000ms)
 ---
 
 Happy timing with My ETimer App! ⏱️
+
+## Mobile App (React Native)
+
+A React Native (Expo) mobile app is available in `mobile/` with:
+
+- SQLite task persistence (`expo-sqlite`)
+- Background-safe timer behavior (timestamp-based countdown + local finish notification)
+- Simple UI to add task descriptions and duration, then start/pause/resume/stop
+
+### Run mobile app
+
+```bash
+cd mobile
+npm install
+npm start
+```
+
+Then open with Expo Go or run on emulator/device.
